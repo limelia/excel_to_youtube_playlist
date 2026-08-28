@@ -8,36 +8,46 @@ from google_auth_oauthlib.flow import InstalledAppFlow
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 
-EXCEL_FILE = "file"
+# --------------------------------------------------
+# CONFIG
+# --------------------------------------------------
+
+EXCEL_FILE = r"The Great Taste Tracker 1.xlsx"
+
 OUTPUT_FILE = "results.xlsx"
 
-PLAYLIST_TITLE = "song playlist"
-PLAYLIST_DESCRIPTION = "the great taste tracker..."
+PLAYLIST_TITLE = "The Great Taste Tracker"
+PLAYLIST_DESCRIPTION = "Generated from The Great Taste Tracker workbook"
 
-PLAYLIST_PRIVACY = "private"
+PLAYLIST_PRIVACY = "unlisted"
 
-SCOPES = ["https://www.googleapis.com/auth/youtube"]
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube"
+]
 
-# ------
-# youtube auth
-# ------
+# --------------------------------------------------
+# YOUTUBE AUTH
+# --------------------------------------------------
 
 def authenticate_youtube():
+
     credentials = None
 
-    # reuse existing login tokens
     if os.path.exists("token.json"):
         credentials = Credentials.from_authorized_user_file(
             "token.json",
             SCOPES
         )
 
-    # refresh expired credentials
-    if credentials and credentials.expired and credentials.refresh_token:
+    if (
+        credentials
+        and credentials.expired
+        and credentials.refresh_token
+    ):
         credentials.refresh(Request())
 
-    # if no credentials perform login
     if not credentials or not credentials.valid:
+
         flow = InstalledAppFlow.from_client_secrets_file(
             "client_secret.json",
             SCOPES
@@ -47,7 +57,6 @@ def authenticate_youtube():
             port=0
         )
 
-        # save credentials once pulled
         with open("token.json", "w") as token:
             token.write(credentials.to_json())
 
@@ -59,34 +68,157 @@ def authenticate_youtube():
 
     return youtube
 
-# -----
-# clean up a text search
-# -----
+# --------------------------------------------------
+# CLEAN TEXT
+# --------------------------------------------------
 
 def clean_text(text):
 
-    # normalize text
     text = str(text).lower()
-    # remove punctuation
-    text = re.sub(r"[^\w\s]", "", text)
-    # normalize whitespace
-    text = re.sub(r"\s+", " ", text).strip()
+
+    text = re.sub(
+        r"[^\w\s]",
+        "",
+        text
+    )
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text
+    ).strip()
 
     return text
 
-# -----
-# perform youtube search
-# -----
+# --------------------------------------------------
+# EXTRACT SONGS FROM TASTE TRACKER
+# --------------------------------------------------
 
-def search_youtube(youtube, song, artist=None):
-    # search youtube for a song and return the best video
+def extract_songs_from_workbook(excel_file):
 
-    if artist and str(artist).strip():
-        query = f"{song} {artist} official audio"
+    songs = []
+
+    xls = pd.ExcelFile(excel_file)
+
+    for sheet_name in xls.sheet_names:
+
+        print(f"Scanning sheet: {sheet_name}")
+
+        df = pd.read_excel(
+            excel_file,
+            sheet_name=sheet_name,
+            header=None,
+            dtype=str
+        )
+
+        for value in df.stack().dropna():
+
+            text = str(value).strip()
+
+            if not text:
+                continue
+
+            # skip dates like 08/25/2026
+            if re.match(
+                r"^\d{1,2}/\d{1,2}/\d{4}$",
+                text
+            ):
+                continue
+
+            # skip averages
+            if "average" in text.lower():
+                continue
+
+            # skip numeric scores
+            try:
+                float(text)
+                continue
+            except:
+                pass
+
+            # Song - Artist
+            if " - " in text:
+                songs.append(text)
+                continue
+
+            # Song by Artist
+            if re.search(
+                r"\bby\b",
+                text,
+                re.I
+            ):
+                songs.append(text)
+                continue
+
+    # remove duplicates preserving order
+
+    unique = []
+    seen = set()
+
+    for song in songs:
+
+        key = song.lower().strip()
+
+        if key not in seen:
+            seen.add(key)
+            unique.append(song)
+
+    return unique
+
+# --------------------------------------------------
+# PARSE SONG / ARTIST
+# --------------------------------------------------
+
+def split_song_artist(song_text):
+
+    song_text = str(song_text).strip()
+
+    if " - " in song_text:
+
+        parts = song_text.split(
+            " - ",
+            1
+        )
+
+        return (
+            parts[0].strip(),
+            parts[1].strip()
+        )
+
+    by_match = re.split(
+        r"\bby\b",
+        song_text,
+        maxsplit=1,
+        flags=re.I
+    )
+
+    if len(by_match) == 2:
+        return (
+            by_match[0].strip(),
+            by_match[1].strip()
+        )
+
+    return (
+        song_text,
+        None
+    )
+
+# --------------------------------------------------
+# SEARCH YOUTUBE
+# --------------------------------------------------
+
+def search_youtube(
+    youtube,
+    song,
+    artist=None
+):
+
+    if artist:
+        query = f"{song} {artist}"
     else:
-        query = f"{song} official audio"
+        query = song
 
-    print(f"Searching Youtube for {query}")
+    print(f"Searching: {query}")
 
     response = youtube.search().list(
         part="snippet",
@@ -95,12 +227,14 @@ def search_youtube(youtube, song, artist=None):
         maxResults=10
     ).execute()
 
-    results = response.get("items", [])
+    results = response.get(
+        "items",
+        []
+    )
 
     if not results:
         return None
 
-    # find the best match
     song_clean = clean_text(song)
 
     artist_clean = ""
@@ -114,49 +248,58 @@ def search_youtube(youtube, song, artist=None):
     for result in results:
 
         title = result["snippet"]["title"]
+
         channel = result["snippet"]["channelTitle"]
 
         title_clean = clean_text(title)
+
         channel_clean = clean_text(channel)
 
         score = 0
 
-        # check if song name appears in title
         if song_clean in title_clean:
             score += 10
-        
-        # check if artist name appears in title
-        if artist_clean and artist_clean in title_clean:
+
+        if (
+            artist_clean
+            and artist_clean in title_clean
+        ):
             score += 10
 
-        # check if artist appears in channel name
-        if artist_clean and artist_clean in channel_clean:
+        if (
+            artist_clean
+            and artist_clean in channel_clean
+        ):
             score += 5
 
-        # check for "official" sounding results lol
-        keywords = [
+        for keyword in [
             "official",
-            "official audio",
+            "audio",
             "topic",
             "vevo",
             "music"
-        ]
-
-        for keyword in keywords:
+        ]:
             if keyword in title.lower():
-                score += 2
-        
+                score += 1
+
         if score > best_score:
+
             best_score = score
+
             best_result = result
 
     return best_result
 
-# -----
-# create a blank playlist on youtube
-# -----
+# --------------------------------------------------
+# CREATE PLAYLIST
+# --------------------------------------------------
 
-def create_playlist(youtube, title, description, privacy):
+def create_playlist(
+    youtube,
+    title,
+    description,
+    privacy
+):
 
     request = youtube.playlists().insert(
         part="snippet,status",
@@ -169,19 +312,21 @@ def create_playlist(youtube, title, description, privacy):
                 "privacyStatus": privacy
             }
         }
-    )    
+    )
 
-    reponse = request.execute()
+    response = request.execute()
 
-    playlist_id = response["id"]
+    return response["id"]
 
-    return playlist_id
+# --------------------------------------------------
+# ADD VIDEO TO PLAYLIST
+# --------------------------------------------------
 
-# -----
-# add a video to the playlist
-# -----
-
-def add_video_to_playlist(youtube, playlist_id, video_id):
+def add_video_to_playlist(
+    youtube,
+    playlist_id,
+    video_id
+):
 
     request = youtube.playlistItems().insert(
         part="snippet",
@@ -198,40 +343,38 @@ def add_video_to_playlist(youtube, playlist_id, video_id):
 
     return request.execute()
 
-# -----
+# --------------------------------------------------
 # MAIN
-# -----
+# --------------------------------------------------
 
 def main():
 
     print("=" * 60)
-    print("excel -> yt playlist GOO")
+    print("EXCEL -> YOUTUBE PLAYLIST")
     print("=" * 60)
 
-    # -----
-    # read excel file
-    # -----
+    print(f"\nReading workbook:\n{EXCEL_FILE}")
 
-    print(f"\nReading: {EXCEL_FILE}")
+    songs = extract_songs_from_workbook(
+        EXCEL_FILE
+    )
 
-    df = pd.read_excel(EXCEL_FILE)
-
-    if "Song" not in df.columns:
+    if not songs:
         raise ValueError(
-            'excel must contain a column named "Song".'
+            "No songs found."
         )
 
-    # -----
-    # auth
-    # -----
+    print(
+        f"\nFound {len(songs)} unique songs"
+    )
 
-    print("\nAuthenticating with YouTube...")
+    print("\nAuthenticating...")
+
     youtube = authenticate_youtube()
+
     print("Authentication successful")
 
-    # create playlist
-    
-    print(f"\nCreating YouTube playlist") 
+    print("\nCreating playlist...")
 
     playlist_id = create_playlist(
         youtube,
@@ -241,36 +384,33 @@ def main():
     )
 
     playlist_url = (
-        f"https://www.youtube.com.playlist?list={playlist_id}"
+        f"https://www.youtube.com/playlist?list={playlist_id}"
     )
 
-    print(f"\nPlaylist created")
+    print("Playlist created")
     print(playlist_url)
 
-    # -----
-    # add songs to playlist
-    # -----
-
     output_rows = []
-    total_songs = len(df)
-    print(f"\nProcessing {total_songs} songs...\n")
 
-    for index, row in df.iterrows():
-        
-        song = row["Song"]
-        artist = None
+    total_songs = len(songs)
 
-        if "Artist" in df.columns:
-            artist = row["Artist"]
-        
-        print("-" * 60)
-        print(f"Song {index + 1}/{total_songs}")
+    for index, song_text in enumerate(songs):
+
+        print("\n" + "-" * 60)
+
+        song, artist = split_song_artist(
+            song_text
+        )
+
+        print(
+            f"{index + 1}/{total_songs}"
+        )
+
         print(f"Song: {song}")
 
         if artist:
             print(f"Artist: {artist}")
-        
-        # search youtube
+
         result = search_youtube(
             youtube,
             song,
@@ -278,23 +418,24 @@ def main():
         )
 
         if result is None:
-            
-            print("NO MATCH FOUND")
 
             output_rows.append({
                 "Song": song,
                 "Artist": artist,
-                "Youtube Title": "",
+                "YouTube Title": "",
                 "YouTube Channel": "",
                 "YouTube URL": "",
                 "Status": "Not Found"
             })
+
+            print("NO MATCH FOUND")
 
             continue
 
         video_id = result["id"]["videoId"]
 
         title = result["snippet"]["title"]
+
         channel = result["snippet"]["channelTitle"]
 
         video_url = (
@@ -302,9 +443,7 @@ def main():
         )
 
         print(f"Match: {title}")
-        print(f"Channel: {channel}")
 
-        # check if song is valid then add to playlist
         try:
 
             add_video_to_playlist(
@@ -315,12 +454,13 @@ def main():
 
             status = "Added"
 
-            print("Added to playlist.")
+            print("Added")
 
         except Exception as e:
 
-            print(f"ERROR adding video: {e}")
             status = f"Error: {e}"
+
+            print(status)
 
         output_rows.append({
             "Song": song,
@@ -331,14 +471,11 @@ def main():
             "Status": status
         })
 
-        # delay between API calls
         time.sleep(0.2)
 
-    # -----
-    # save results
-    # -----
-
-    results_df = pd.DataFrame(output_rows)
+    results_df = pd.DataFrame(
+        output_rows
+    )
 
     results_df.to_excel(
         OUTPUT_FILE,
@@ -348,13 +485,12 @@ def main():
     print("\n" + "=" * 60)
     print("COMPLETE")
     print("=" * 60)
-    
-    print(f"\nPlaylist:")
+
+    print("\nPlaylist:")
     print(playlist_url)
 
-    print(f"\nResults saved to:")
+    print("\nResults:")
     print(OUTPUT_FILE)
-
 
 if __name__ == "__main__":
     main()

@@ -221,5 +221,140 @@ def main():
             'excel must contain a column named "Song".'
         )
 
+    # -----
     # auth
+    # -----
+
+    print("\nAuthenticating with YouTube...")
+    youtube = authenticate_youtube()
+    print("Authentication successful")
+
+    # create playlist
     
+    print(f"\nCreating YouTube playlist") 
+
+    playlist_id = create_playlist(
+        youtube,
+        PLAYLIST_TITLE,
+        PLAYLIST_DESCRIPTION,
+        PLAYLIST_PRIVACY
+    )
+
+    playlist_url = (
+        f"https://www.youtube.com.playlist?list={playlist_id}"
+    )
+
+    print(f"\nPlaylist created")
+    print(playlist_url)
+
+    # -----
+    # add songs to playlist
+    # -----
+
+    output_rows = []
+    total_songs = len(df)
+    print(f"\nProcessing {total_songs} songs...\n")
+
+    for index, row in df.iterrows():
+        
+        song = row["Song"]
+        artist = None
+
+        if "Artist" in df.columns:
+            artist = row["Artist"]
+        
+        print("-" * 60)
+        print(f"Song {index + 1}/{total_songs}")
+        print(f"Song: {song}")
+
+        if artist:
+            print(f"Artist: {artist}")
+        
+        # search youtube
+        result = search_youtube(
+            youtube,
+            song,
+            artist
+        )
+
+        if result is None:
+            
+            print("NO MATCH FOUND")
+
+            output_rows.append({
+                "Song": song,
+                "Artist": artist,
+                "Youtube Title": "",
+                "YouTube Channel": "",
+                "YouTube URL": "",
+                "Status": "Not Found"
+            })
+
+            continue
+
+        video_id = result["id"]["videoId"]
+
+        title = result["snippet"]["title"]
+        channel = result["snippet"]["channelTitle"]
+
+        video_url = (
+            f"https://www.youtube.com/watch?v={video_id}"
+        )
+
+        print(f"Match: {title}")
+        print(f"Channel: {channel}")
+
+        # check if song is valid then add to playlist
+        try:
+
+            add_video_to_playlist(
+                youtube,
+                playlist_id,
+                video_id
+            )
+
+            status = "Added"
+
+            print("Added to playlist.")
+
+        except Exception as e:
+
+            print(f"ERROR adding video: {e}")
+            status = f"Error: {e}"
+
+        output_rows.append({
+            "Song": song,
+            "Artist": artist,
+            "YouTube Title": title,
+            "YouTube Channel": channel,
+            "YouTube URL": video_url,
+            "Status": status
+        })
+
+        # delay between API calls
+        time.sleep(0.2)
+
+    # -----
+    # save results
+    # -----
+
+    results_df = pd.DataFrame(output_rows)
+
+    results_df.to_excel(
+        OUTPUT_FILE,
+        index=False
+    )
+
+    print("\n" + "=" * 60)
+    print("COMPLETE")
+    print("=" * 60)
+    
+    print(f"\nPlaylist:")
+    print(playlist_url)
+
+    print(f"\nResults saved to:")
+    print(OUTPUT_FILE)
+
+
+if __name__ == "__main__":
+    main()
